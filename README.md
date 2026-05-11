@@ -1,3 +1,7 @@
+VIBE-CODED EXPERIMENTAL - Not Meant for Actual Use ***
+
+
+
 # gadt-servant-demo
 
 Plain-cabal demo of the **GADT-on-top, servant-in-the-middle, handler-at-the-bottom** architecture. No Obelisk, no Nix. Just `cabal run`.
