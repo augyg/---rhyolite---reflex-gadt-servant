@@ -1,0 +1,123 @@
+cabal-version:      2.4
+name:               gadt-servant-demo
+version:            0.1.0.0
+synopsis:           Demo: GADT on top, servant in the middle, handlers at the bottom
+build-type:         Simple
+
+library
+  hs-source-dirs:     src
+  default-language:   Haskell2010
+  default-extensions:
+      DataKinds
+      DeriveAnyClass
+      DeriveGeneric
+      DerivingStrategies
+      FlexibleContexts
+      GADTs
+      GeneralizedNewtypeDeriving
+      KindSignatures
+      LambdaCase
+      NumericUnderscores
+      OverloadedStrings
+      RankNTypes
+      ScopedTypeVariables
+      StandaloneDeriving
+      TypeApplications
+      TypeOperators
+  build-depends:
+      base                >= 4.14   && < 5
+    , aeson               >= 2.0
+    , bytestring
+    , case-insensitive
+    , containers
+    , data-default
+    , exceptions
+    , ghcjs-dom
+    , jsaddle-dom
+    , stm
+    , http-api-data
+    , http-client
+    , http-media
+    , http-types
+    , jsaddle
+    , microlens
+    , mtl
+    , reflex
+    , reflex-dom-core
+    , servant             >= 0.19
+    , servant-client
+    , servant-client-core
+    , servant-reflex
+    , servant-server
+    , text
+    , time
+    , transformers
+    , wai
+    , warp
+  exposed-modules:
+      Common.Schema
+      Common.HttpRequest
+      Common.HttpApi
+      Server.Auth
+      Server.Handlers
+      Server.Dispatch
+      Client.Dispatch
+      Client.Reflex
+      Frontend.Browser
+      Reflex.Dom.ServantClientXhr
+
+executable server
+  main-is:            ServerMain.hs
+  hs-source-dirs:     app
+  default-language:   Haskell2010
+  default-extensions: OverloadedStrings, LambdaCase
+  ghc-options:        -threaded -rtsopts -with-rtsopts=-N
+  build-depends:
+      base
+    , gadt-servant-demo
+    , servant
+    , servant-server
+    , wai-cors
+    , warp
+
+executable client
+  main-is:            ClientMain.hs
+  hs-source-dirs:     app
+  default-language:   Haskell2010
+  default-extensions: OverloadedStrings, TypeApplications, LambdaCase
+  build-depends:
+      base
+    , gadt-servant-demo
+    , http-client
+    , servant
+    , servant-client
+    , servant-client-core
+    , text
+    , time
+
+executable reflex-client
+  main-is:            ReflexClientMain.hs
+  hs-source-dirs:     app
+  default-language:   Haskell2010
+  default-extensions: OverloadedStrings, TypeApplications, LambdaCase, ScopedTypeVariables, RecursiveDo, FlexibleContexts, RankNTypes
+  ghc-options:        -threaded -rtsopts -with-rtsopts=-N
+  build-depends:
+      base
+    , gadt-servant-demo
+    , http-client
+    , reflex
+    , servant-client
+    , text
+
+executable browser-client
+  main-is:            BrowserMain.hs
+  hs-source-dirs:     app
+  default-language:   Haskell2010
+  default-extensions: OverloadedStrings, LambdaCase, RecursiveDo, FlexibleContexts, ScopedTypeVariables
+  ghc-options:        -threaded -rtsopts -with-rtsopts=-N
+  build-depends:
+      base
+    , gadt-servant-demo
+    , jsaddle-warp
+    , reflex-dom-core
+    , text
