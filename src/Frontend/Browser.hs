@@ -8,15 +8,11 @@
 {-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE TypeOperators #-}
--- | reflex-dom widget for the GADT-shaped API, NOW using servant-derived
--- client functions via 'Reflex.Dom.ServantClientXhr'.
---
--- Compare to the previous version of this module (hand-rolled XHR in
--- 'toXhr'): now the wire encoding is derived from the servant API type
--- in 'Common.HttpApi' rather than written by hand. **Drift between the
--- API description and the on-the-wire requests is now compile-time
--- impossible** — both sides of the wire reference the same servant
--- combinators.
+-- | reflex-dom widget. Non-streaming endpoints go through
+-- 'Reflex.Dom.ServantClientXhr.ClientM' (servant-client-core's
+-- 'HasClient'); the streaming endpoint goes through
+-- 'Servant.Reflex.client' (servant-reflex's 'HasClient', plus our new
+-- 'Stream' instance). Wire shapes for both come from 'Common.HttpApi'.
 module Frontend.Browser where
 
 import Common.HttpApi
@@ -30,14 +26,14 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Language.Javascript.JSaddle (MonadJSM)
 import Reflex.Dom.Core
+import Reflex.Dom.JSaddleStreaming
+  (StreamObjectProgress (..), emptyProgress, performStreamingFromClient)
 import qualified Reflex.Dom.ServantClientXhr as XhrSC
 import Servant.API
-import Servant.Client.Generic (AsClientT)
 import qualified Servant.Client.Core as SC
-import qualified Servant.Reflex as SR
-import Servant.Common.BaseUrl (BaseUrl (..), Scheme (..))
-import Servant.Common.Req (QParam (..))
-import Servant.Reflex.Stream (StreamObjectProgress (..), emptyProgress)
+import Servant.Client.Generic (AsClientT)
+import qualified Servant.Client.JSaddle as JSC
+import Servant.Client.JSaddle.Streaming (captureRequest)
 
 -- | Derive the typed client tree from the servant API. ONE call to
 -- 'SC.client' produces the full record of typed client functions.
@@ -83,9 +79,21 @@ runHttpReq env token reqE =
 -- Widget
 -- ────────────────────────────────────────────────────────────────────
 
-browserApp :: forall t m. MonadWidget t m => m ()
+browserApp
+  :: forall t m.
+     ( DomBuilder t m
+     , PostBuild t m
+     , MonadHold t m
+     , MonadFix m
+     , PerformEvent t m
+     , TriggerEvent t m
+     , Adjustable t m
+     , MonadJSM (Performable m)
+     )
+  => m ()
 browserApp = do
   let env   = XhrSC.mkClientEnv "http://localhost:8080"
+      jsEnv = JSC.mkClientEnv (SC.BaseUrl SC.Http "localhost" 8080 "")
       token = "Bearer demo-token-alice"
 
   el "h1" $ text "GADT + Servant demo — browser DOM via servant-derived XHR"
@@ -117,19 +125,20 @@ browserApp = do
             (CreateTodo (NewTodo "call jenga" "ask about cookie auth") <$ click4)
   el "div" $ display =<< holdDyn "(no response yet)" (T.pack . show <$> resp4)
 
-  -- 5. StreamLogs — type-driven progressive streaming.
-  --
-  -- The URL, method, ?severity= query param, and Authorization header are
-  -- ALL derived from the servant API type 'StreamLogsApi' via
-  -- 'Servant.Reflex.client'. The HasClient instance for 'Stream' in our
-  -- fork's 'Servant.Reflex.Stream' fires the XHR and yields per-chunk
-  -- updates to the returned 'Dynamic'.
+  -- 5. StreamLogs — progressive streaming. The streaming endpoint's
+  -- wire shape (URL, query, headers) is derived from
+  -- 'AuthedStreamLogsApi' via servant-client-core's HasClient walker;
+  -- 'captureRequest' runs that walker through a dummy monad that
+  -- captures the resulting 'Request' instead of executing it. The
+  -- 'Request' is then handed to 'performStreamingFromClient', which
+  -- fires the XHR via servant-jsaddle's streaming primitive and folds
+  -- chunk events into a 'Dynamic'.
   el "h2" $ text "StreamLogs"
   el "p" $ text "Click and watch entries arrive in real time (server emits one every 500ms):"
   streamClick <- button "Subscribe to logs"
-  progressD <- streamLogsClient
-                 (constDyn (Right token))
-                 (constDyn (QParamSome Warn))
+  progressD <- performStreamingFromClient jsEnv
+                 (captureRequest (Proxy @AuthedStreamLogsApi)
+                    (Just token) (Just Warn))
                  streamClick
   el "div" $ do
     el "h3" $ text "Stream state"
@@ -140,31 +149,3 @@ browserApp = do
     dyn_ $ ffor chunksD $ \chunks ->
       el "ul" $ forM_ chunks $ \chunk ->
         el "li" $ text (T.decodeUtf8 chunk)
-
--- | The streaming endpoint, isolated as its own servant API for
--- servant-reflex's HasClient walker. Mirrors the corresponding field in
--- 'Common.HttpApi.ApiRoutes' but stands alone so 'SR.client' can derive
--- a Reflex-shaped function without needing a NamedRoutes instance.
-type StreamLogsApi =
-  Header "Authorization" Text
-    :> "logs" :> "stream"
-    :> QueryParam "severity" Severity
-    :> StreamGet NewlineFraming JSON (Common.HttpRequest.SourceIO LogEntry)
-
-streamLogsClient
-  :: forall t m.
-     ( SR.SupportsServantReflex t m
-     , MonadJSM (Performable m)
-     , MonadHold t m
-     , MonadFix m
-     )
-  => Dynamic t (Either Text Text)     -- Authorization header
-  -> Dynamic t (QParam Severity)      -- ?severity=
-  -> Event t ()                       -- trigger
-  -> m (Dynamic t StreamObjectProgress)
-streamLogsClient =
-  SR.client
-    (Proxy @StreamLogsApi)
-    (Proxy @m)
-    (Proxy @())
-    (constDyn (BaseFullUrl Http "localhost" 8080 ""))

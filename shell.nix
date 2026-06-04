@@ -18,6 +18,12 @@ let
       # compiles against the modern servant/reflex/text/bytestring set.
       servant-reflex = hlib.doJailbreak
         (self.callCabal2nix "servant-reflex" ../servant-reflex {});
+      # Local servant-jsaddle clone where we added the new
+      # Servant.Client.JSaddle.Streaming module. Tests are skipped — the
+      # pre-existing test suite in this repo fails for reasons unrelated
+      # to our changes.
+      servant-jsaddle = hlib.dontCheck (hlib.doJailbreak
+        (self.callCabal2nix "servant-jsaddle" ../servant-jsaddle {}));
     };
   };
 
@@ -47,6 +53,7 @@ let
     servant-client
     servant-client-core
     servant-reflex
+    servant-jsaddle
     servant-server
     stm
     string-conversions

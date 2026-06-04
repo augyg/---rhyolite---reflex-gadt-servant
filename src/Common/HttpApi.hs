@@ -57,11 +57,21 @@ data ApiRoutes mode = ApiRoutes
     -- Transformation: Maybe Severity → optional QueryParam.
     -- Response type SourceIO LogEntry survives StreamGet.
     -- Frames are newline-delimited JSON: each LogEntry on its own line.
-  , streamLogsR
-      :: mode :- "logs" :> "stream"
-              :> QueryParam "severity" Severity
-              :> StreamGet NewlineFraming JSON (SourceIO LogEntry)
+  , streamLogsR :: mode :- StreamLogsEndpoint
   } deriving Generic
+
+-- | Flat (non-NamedRoutes) alias for the streaming endpoint, shared with
+-- callers that need to derive a client from a single combinator chain
+-- (e.g. servant-reflex's 'client', which has no NamedRoutes instance).
+type StreamLogsEndpoint =
+       "logs" :> "stream"
+    :> QueryParam "severity" Severity
+    :> StreamGet NewlineFraming JSON (SourceIO LogEntry)
+
+-- | 'StreamLogsEndpoint' under the same Authorization header as the rest
+-- of the API. Use this as the API type for 'servant-reflex.client'.
+type AuthedStreamLogsApi =
+  Header "Authorization" Text :> StreamLogsEndpoint
 
 -- The full API. We wrap everything in an Auth header so all operations
 -- require a bearer token. The header is read by the handler wrappers in

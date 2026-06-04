@@ -47,6 +47,7 @@ library
     , servant             >= 0.19
     , servant-client
     , servant-client-core
+    , servant-jsaddle
     , servant-reflex
     , servant-server
     , text
@@ -64,6 +65,7 @@ library
       Client.Dispatch
       Client.Reflex
       Frontend.Browser
+      Reflex.Dom.JSaddleStreaming
       Reflex.Dom.ServantClientXhr
 
 executable server

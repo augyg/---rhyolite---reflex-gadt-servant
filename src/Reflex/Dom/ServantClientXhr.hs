@@ -5,49 +5,29 @@
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RankNTypes #-}
-{-# LANGUAGE RecursiveDo #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE UndecidableInstances #-}
--- | `RunClient`+`RunStreamingClient` instance over reflex-dom XHR, plus a
--- Reflex-native progressive streaming primitive.
+-- | 'RunClient' + 'RunStreamingClient' instances over reflex-dom XHR.
+-- Use for servant-client-core-driven, non-FRP-shaped calls (the demo's
+-- 'Client.Dispatch' analogue for the browser).
 --
--- Two things in this module:
---
---   * 'ClientM' / 'RunClient' / 'performClientM' — the typed servant-derived
---     client over XHR. Use for non-streaming endpoints. The
---     'RunStreamingClient' instance is degraded: it waits for the full
---     response then yields it as a single chunk, because servant's SourceT
---     interface isn't FRP-shaped.
---
---   * 'performStreamingRequest' / 'StreamObjectProgress' — a Reflex-native
---     progressive streaming primitive. Returns a 'Dynamic' that ticks each
---     time the XHR's @progress@ event fires; consumers can render it as
---     a live-updating view. Use this when you actually want to see bytes
---     as they arrive over the wire in the browser.
+-- The 'RunStreamingClient' instance is degraded: it waits for the full
+-- response then yields it as a single chunk through 'SourceT'. For
+-- FRP-native progressive streaming, use the fork's 'Servant.Reflex.Stream'.
 module Reflex.Dom.ServantClientXhr
-  ( -- * Environment
-    ClientEnv
+  ( ClientEnv
   , mkClientEnv
-    -- * The monad
   , ClientM
   , ClientError
   , runClientM
-    -- * Reflex bridge for non-streaming
   , performClientM
-    -- * Reflex-native progressive streaming
-  , StreamObjectProgress (..)
-  , StreamStatus (..)
-  , emptyProgress
-  , performStreamingRequest
   ) where
 
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Monad (when)
 import Control.Monad.Catch (MonadThrow (..))
 import Control.Monad.Except (ExceptT, MonadError, runExceptT, throwError)
-import Control.Monad.Fix (MonadFix)
 import Control.Monad.IO.Class (MonadIO, liftIO)
-import Control.Monad.Reader (MonadReader, ReaderT, ask, lift, runReaderT)
+import Control.Monad.Reader (MonadReader, ReaderT, ask, runReaderT)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as BB
 import qualified Data.ByteString.Lazy as LBS
@@ -55,15 +35,11 @@ import qualified Data.CaseInsensitive as CI
 import Data.Bifunctor (bimap)
 import Data.Default (def)
 import Data.Foldable (toList)
-import Data.IORef (newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Sequence as Seq
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import qualified GHCJS.DOM.EventM as EventM
-import qualified GHCJS.DOM.XMLHttpRequest as XR
-import qualified GHCJS.DOM.XMLHttpRequestEventTarget as XRET
 import Language.Javascript.JSaddle (JSM, MonadJSM, liftJSM)
 import Lens.Micro ((&), (.~))
 import qualified Network.HTTP.Media as Media
@@ -164,105 +140,6 @@ performClientM
 performClientM env actionE =
   performEvent $ ffor actionE $ \action ->
     liftJSM (runClientM action env)
-
--- ────────────────────────────────────────────────────────────────────
--- Progressive streaming, FRP-native
--- ────────────────────────────────────────────────────────────────────
-
--- | The lifecycle status of a streaming request.
-data StreamStatus
-  = StreamLoading              -- request open, chunks arriving
-  | StreamDone                 -- readyState 4, complete
-  | StreamErrored Text         -- network error / abort
-  deriving (Show, Eq)
-
--- | The accumulated state of an in-progress streaming response.
--- Each XHR @progress@ event ticks the carrying Dynamic with a new value.
-data StreamObjectProgress = StreamObjectProgress
-  { _sop_chunks     :: [BS.ByteString]   -- chunks received, oldest first
-  , _sop_httpStatus :: Maybe Word        -- HTTP status, once known
-  , _sop_status     :: StreamStatus      -- overall lifecycle
-  } deriving (Show, Eq)
-
-emptyProgress :: StreamObjectProgress
-emptyProgress = StreamObjectProgress [] Nothing StreamLoading
-
--- | The FRP-native progressive streaming primitive.
---
--- Each input event fires a new XHR. The returned 'Dynamic' updates each
--- time the XHR's @progress@ event ticks (per-chunk), with cumulative
--- state including each chunk received so far and the lifecycle status.
---
--- Use 'foldDyn' on @updated dynamicResult@ if you want to transform the
--- raw bytes into typed messages (e.g., decode newline-delimited JSON).
-performStreamingRequest
-  :: forall t m a.
-     ( PerformEvent t m
-     , TriggerEvent t m
-     , MonadHold t m
-     , MonadFix m
-     , MonadJSM (Performable m)
-     , IsXhrPayload a
-     )
-  => Event t (XhrRequest a)
-  -> m (Dynamic t StreamObjectProgress)
-performStreamingRequest reqE = mdo
-  (chunkE, fireChunk)         <- newTriggerEvent
-  (statusE, fireStatus)       <- newTriggerEvent
-  (finalStatusE, fireFinal)   <- newTriggerEvent
-
-  performEvent_ $ ffor reqE $ \req -> liftJSM $ do
-    posRef <- liftIO (newIORef 0)
-
-    let pushNew xhr = do
-          mText <- XR.getResponseText xhr
-          case mText of
-            Nothing  -> pure ()
-            Just txt -> do
-              pos <- liftIO (readIORef posRef)
-              let total = T.length txt
-              when (total > pos) $ do
-                let chunk = TE.encodeUtf8 (T.drop pos txt)
-                liftIO $ do
-                  writeIORef posRef total
-                  fireChunk chunk
-
-    -- Create XHR via reflex-dom (handles open/send + reflex-dom's own
-    -- onreadystatechange for the final response). Then attach our own
-    -- progress listener for incremental updates.
-    xhr <- newXMLHttpRequestWithError req $ \case
-      Left err -> liftIO (fireFinal (StreamErrored (T.pack (show err))))
-      Right _  -> pure ()  -- final flush handled below by the load listener
-
-    -- Each `progress` event fires when the browser receives more bytes:
-    _ <- EventM.on xhr XRET.progress $ liftJSM (pushNew xhr)
-
-    -- The `load` event fires once when the response is complete:
-    _ <- EventM.on xhr XRET.load $ liftJSM $ do
-           pushNew xhr   -- final flush
-           s <- XR.getStatus xhr
-           liftIO $ do
-             fireStatus (fromIntegral s)
-             fireFinal StreamDone
-
-    -- Errors:
-    _ <- EventM.on xhr XRET.error $ liftJSM $
-           liftIO (fireFinal (StreamErrored "network error"))
-
-    pure ()
-
-  -- Fold all the lifecycle events into the Dynamic:
-  let onChunk  c   sop = sop { _sop_chunks     = _sop_chunks sop ++ [c] }
-      onStatus s   sop = sop { _sop_httpStatus = Just s }
-      onFinal  fs  sop = sop { _sop_status     = fs }
-
-      updates = mergeWith (.)
-        [ onChunk  <$> chunkE
-        , onStatus <$> statusE
-        , onFinal  <$> finalStatusE
-        ]
-
-  foldDyn ($) emptyProgress updates
 
 -- ────────────────────────────────────────────────────────────────────
 -- Request / response translation
